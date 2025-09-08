@@ -165,4 +165,5 @@ if __name__ == "__main__":
     loop = asyncio.get_event_loop()
     update_rates()
     loop.create_task(scheduler())
+    executor.start_polling
     executor.start_polling(dp, skip_updates=True, loop=loop)
