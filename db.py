@@ -7,7 +7,7 @@ def init_db():
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
 
-    # --- Расходы ---
+    # Расходы
     cur.execute("""
         CREATE TABLE IF NOT EXISTS expenses (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -19,7 +19,7 @@ def init_db():
         )
     """)
 
-    # --- Доходы ---
+    # Доходы
     cur.execute("""
         CREATE TABLE IF NOT EXISTS incomes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -30,20 +30,20 @@ def init_db():
         )
     """)
 
-    # --- Долги ---
+    # Долги
     cur.execute("""
         CREATE TABLE IF NOT EXISTS debts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user TEXT,
             person TEXT,
             amount INTEGER,
-            type TEXT, -- 'долг_дал' или 'долг_взял'
+            type TEXT,
             due_date DATE,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
 
-    # --- Кредиты ---
+    # Кредиты
     cur.execute("""
         CREATE TABLE IF NOT EXISTS credits (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,7 +57,7 @@ def init_db():
         )
     """)
 
-    # --- Баланс ---
+    # Баланс
     cur.execute("""
         CREATE TABLE IF NOT EXISTS wallet (
             id INTEGER PRIMARY KEY,
@@ -69,7 +69,7 @@ def init_db():
     conn.commit()
     conn.close()
 
-# --- Расходы ---
+# ---------------- Расходы ----------------
 def add_expense(user, amount, category, source):
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
@@ -79,17 +79,67 @@ def add_expense(user, amount, category, source):
     conn.commit()
     conn.close()
 
-# --- Доходы ---
+def get_expenses(period="day"):
+    """
+    Возвращает траты за день / неделю / месяц + прошлый период для сравнения
+    """
+    conn = sqlite3.connect(DB_NAME)
+    cur = conn.cursor()
+
+    now = datetime.now()
+    if period == "day":
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        prev_start = start - timedelta(days=1)
+        prev_end = start
+    elif period == "week":
+        start = now - timedelta(days=now.weekday())
+        prev_start = start - timedelta(days=7)
+        prev_end = start
+    elif period == "month":
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        prev_month = (start - timedelta(days=1)).replace(day=1)
+        prev_start = prev_month
+        prev_end = start
+    else:
+        return {"total": 0, "prev": 0}
+
+    # текущий период
+    cur.execute("SELECT SUM(amount) FROM expenses WHERE created_at >= ?", (start,))
+    total = cur.fetchone()[0] or 0
+
+    # прошлый период
+    cur.execute("SELECT SUM(amount) FROM expenses WHERE created_at >= ? AND created_at < ?", (prev_start, prev_end))
+    prev = cur.fetchone()[0] or 0
+
+    conn.close()
+    return {"total": total, "prev": prev}
+
+def search_expenses(query):
+    """
+    Ищет расходы по тексту (категория или источник)
+    """
+    conn = sqlite3.connect(DB_NAME)
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT amount, category, source, created_at 
+        FROM expenses 
+        WHERE category LIKE ? OR source LIKE ?
+        ORDER BY created_at DESC
+    """, (f"%{query}%", f"%{query}%"))
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+# ---------------- Доходы ----------------
 def add_income(user, amount, source):
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
-    cur.execute("INSERT INTO incomes (user, amount, source) VALUES (?, ?, ?)",
-                (user, amount, source))
+    cur.execute("INSERT INTO incomes (user, amount, source) VALUES (?, ?, ?)", (user, amount, source))
     cur.execute("UPDATE wallet SET balance = balance + ?", (amount,))
     conn.commit()
     conn.close()
 
-# --- Баланс ---
+# ---------------- Баланс ----------------
 def get_balance():
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
@@ -109,7 +159,7 @@ def clear_all():
     conn.commit()
     conn.close()
 
-# --- Долги ---
+# ---------------- Долги ----------------
 def add_debt(user, person, amount, type_, due_date):
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
@@ -118,30 +168,15 @@ def add_debt(user, person, amount, type_, due_date):
     conn.commit()
     conn.close()
 
-def get_debts(type_=None):
+def get_debts():
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
-    if type_:
-        cur.execute("SELECT person, amount, type, due_date FROM debts WHERE type=? ORDER BY due_date", (type_,))
-    else:
-        cur.execute("SELECT person, amount, type, due_date FROM debts ORDER BY due_date")
+    cur.execute("SELECT id, person, amount, type, due_date FROM debts ORDER BY due_date")
     rows = cur.fetchall()
     conn.close()
     return rows
 
-def get_debts_due(days_before):
-    conn = sqlite3.connect(DB_NAME)
-    cur = conn.cursor()
-    cur.execute("""
-        SELECT person, amount, type, due_date
-        FROM debts
-        WHERE DATE(due_date) = DATE('now', ?)
-    """, (f'+{days_before} day',))
-    rows = cur.fetchall()
-    conn.close()
-    return rows
-
-# --- Кредиты ---
+# ---------------- Кредиты ----------------
 def add_credit(user, bank, total_amount, monthly_payment, due_day):
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
@@ -158,42 +193,20 @@ def get_credits():
     conn.close()
     return rows
 
-def get_credits_due(days_before):
-    conn = sqlite3.connect(DB_NAME)
-    cur = conn.cursor()
-    cur.execute("SELECT bank, monthly_payment, due_day, total_amount, paid_amount FROM credits")
-    rows = cur.fetchall()
-    conn.close()
-
-    results = []
-    today = datetime.now()
-    target_day = (today + timedelta(days=days_before)).day
-    for bank, monthly, due_day, total, paid in rows:
-        left = total - paid
-        if left > 0 and due_day == target_day:
-            results.append((bank, monthly, due_day, left))
-    return results
-
-# --- Отчёты ---
+# ---------------- Статистика ----------------
 def get_stats():
     conn = sqlite3.connect(DB_NAME)
     cur = conn.cursor()
     stats = {}
-
     cur.execute("SELECT SUM(amount) FROM expenses")
     stats["expenses"] = cur.fetchone()[0] or 0
-
     cur.execute("SELECT SUM(amount) FROM incomes")
     stats["incomes"] = cur.fetchone()[0] or 0
-
     cur.execute("SELECT SUM(amount) FROM debts WHERE type='долг_взял'")
     stats["debts_taken"] = cur.fetchone()[0] or 0
-
     cur.execute("SELECT SUM(amount) FROM debts WHERE type='долг_дал'")
     stats["debts_given"] = cur.fetchone()[0] or 0
-
     cur.execute("SELECT SUM(total_amount - paid_amount) FROM credits")
     stats["credits_left"] = cur.fetchone()[0] or 0
-
     conn.close()
     return stats
